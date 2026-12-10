@@ -137,7 +137,7 @@ function ServerObsolescence() {
   const handleClearAll = async () => {
     // Seules les lignes Prevobs sont videes : une collecte Windows est remplacee
     // automatiquement a chaque nouvel import du meme serveur.
-    if (!window.confirm('Supprimer les donnees Prevobs avant un nouvel import ? (les collectes Windows sont conservees)')) return;
+    if (!window.confirm('Supprimer toutes les donnees Prevobs ? Inutile avant un import, qui les remplace deja. (les collectes Windows sont conservees)')) return;
     try {
       await serverObsolescenceAPI.clearSource('PREVOBS');
       fetchData();
@@ -609,6 +609,7 @@ function ServerObsolescence() {
                   <>
                     <strong>Import termine !</strong><br />
                     {importResult.imported} entrees importees
+                    {importResult.replaced > 0 && `, ${importResult.replaced} anciennes lignes Prevobs remplacees`}
                     {importResult.errors > 0 && `, ${importResult.errors} erreurs`}
                     {importResult.servers?.map((srv) => (
                       <div key={srv.server}>

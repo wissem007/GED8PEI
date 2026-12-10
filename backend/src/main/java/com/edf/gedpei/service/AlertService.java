@@ -14,6 +14,8 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
 import java.time.LocalDateTime;
 import java.util.*;
 import java.util.stream.Collectors;
@@ -180,177 +182,224 @@ public class AlertService {
     }
 
     /**
-     * Genere les alertes automatiquement en analysant les donnees d'obsolescence.
-     * Cette methode compare les versions installees avec les statuts d'obsolescence.
+     * Aligne les alertes sur les donnees d'obsolescence : cree les nouvelles, actualise celles
+     * qui restent ouvertes et resout celles qui ne correspondent plus a aucune ligne.
+     * Sans donnees d'obsolescence, aucune alerte n'est modifiee.
      */
     @Transactional
     public Map<String, Object> generateAlerts() {
-        int created = 0;
-        int updated = 0;
-        int skipped = 0;
-
         List<ServerSoftwareObsolescence> obsolescenceData = obsolescenceRepository.findAll();
 
+        // Une alerte par serveur, logiciel et type : on garde la plus severe.
+        Map<String, Alert> expected = new LinkedHashMap<>();
         for (ServerSoftwareObsolescence item : obsolescenceData) {
-            ObsolescenceStatus obsStatus = item.getStatus();
-
-            // Determiner le type d'alerte et la severite en fonction du statut d'obsolescence
-            AlertType alertType = null;
-            AlertSeverity severity = null;
-            String title = null;
-            String description = null;
-            String actionRequired = null;
-
-            switch (obsStatus) {
-                case INTERDITE_CYBER:
-                    alertType = AlertType.VERSION_INTERDITE;
-                    severity = AlertSeverity.CRITICAL;
-                    title = "Version INTERDITE CYBER: " + item.getSoftwareName();
-                    description = String.format(
-                            "Le logiciel %s version %s sur le serveur %s est INTERDIT pour des raisons de cybersecurite.",
-                            item.getSoftwareName(), item.getCurrentVersion(), item.getServerName());
-                    actionRequired = String.format("Mettre a jour vers la version %s immediatement",
-                            item.getOsTargetSolutionVersion() != null ? item.getOsTargetSolutionVersion() : "recommandee");
-                    break;
-
-                case INTERDITE:
-                    alertType = AlertType.VERSION_INTERDITE;
-                    severity = AlertSeverity.HIGH;
-                    title = "Version INTERDITE: " + item.getSoftwareName();
-                    description = String.format(
-                            "Le logiciel %s version %s sur le serveur %s utilise une version interdite.",
-                            item.getSoftwareName(), item.getCurrentVersion(), item.getServerName());
-                    actionRequired = String.format("Planifier la mise a jour vers %s",
-                            item.getOsTargetSolutionVersion() != null ? item.getOsTargetSolutionVersion() : "une version autorisee");
-                    break;
-
-                case OBSOLETE:
-                    alertType = AlertType.VERSION_OBSOLETE;
-                    severity = AlertSeverity.HIGH;
-                    title = "Version OBSOLETE: " + item.getSoftwareName();
-                    description = String.format(
-                            "Le logiciel %s version %s sur le serveur %s est obsolete (fin de support: %s).",
-                            item.getSoftwareName(), item.getCurrentVersion(), item.getServerName(),
-                            item.getSupportEndDate() != null ? item.getSupportEndDate() : "N/A");
-                    actionRequired = "Planifier la migration vers une version supportee";
-                    break;
-
-                case RISQUEE:
-                    alertType = AlertType.VERSION_RISQUEE;
-                    severity = AlertSeverity.MEDIUM;
-                    title = "Version RISQUEE: " + item.getSoftwareName();
-                    description = String.format(
-                            "Le logiciel %s version %s sur le serveur %s presente des risques (fin de support: %s).",
-                            item.getSoftwareName(), item.getCurrentVersion(), item.getServerName(),
-                            item.getSupportEndDate() != null ? item.getSupportEndDate() : "N/A");
-                    actionRequired = String.format("Envisager la mise a jour vers %s",
-                            item.getOsActualTargetVersion() != null ? item.getOsActualTargetVersion() : "une version plus recente");
-                    break;
-
-                case TOLEREE:
-                    // Verifier si la fin de support est proche
-                    if (isEndOfSupportSoon(item.getSupportEndDate())) {
-                        alertType = AlertType.FIN_SUPPORT_PROCHE;
-                        severity = AlertSeverity.LOW;
-                        title = "Fin de support proche: " + item.getSoftwareName();
-                        description = String.format(
-                                "Le logiciel %s version %s sur le serveur %s arrive en fin de support: %s.",
-                                item.getSoftwareName(), item.getCurrentVersion(), item.getServerName(),
-                                item.getSupportEndDate());
-                        actionRequired = "Planifier la mise a jour avant la fin de support";
-                    }
-                    break;
-
-                case TRAJECTOIRE_PRECONISEE:
-                    // Version en trajectoire - alerte informative
-                    alertType = AlertType.MISE_A_JOUR_REQUISE;
-                    severity = AlertSeverity.INFO;
-                    title = "Mise a jour recommandee: " + item.getSoftwareName();
-                    description = String.format(
-                            "Le logiciel %s version %s sur le serveur %s doit etre mis a jour vers la version preconisee.",
-                            item.getSoftwareName(), item.getCurrentVersion(), item.getServerName());
-                    actionRequired = String.format("Mettre a jour vers %s selon le planning",
-                            item.getOsTargetSolutionVersion() != null ? item.getOsTargetSolutionVersion() : "la version preconisee");
-                    break;
-
-                case PRECONISEE:
-                    // Version preconisee - pas d'alerte necessaire
-                    continue;
-
-                default:
-                    continue;
-            }
-
-            if (alertType != null) {
-                // Verifier si une alerte similaire existe deja
-                boolean exists = alertRepository.existsByServerNameAndSoftwareNameAndAlertTypeAndStatus(
-                        item.getServerName(), item.getSoftwareName(), alertType, AlertStatus.ACTIVE);
-
-                if (!exists) {
-                    // Verifier aussi pour ACKNOWLEDGED
-                    exists = alertRepository.existsByServerNameAndSoftwareNameAndAlertTypeAndStatus(
-                            item.getServerName(), item.getSoftwareName(), alertType, AlertStatus.ACKNOWLEDGED);
-                }
-
-                if (!exists) {
-                    Alert alert = Alert.builder()
-                            .alertType(alertType)
-                            .severity(severity)
-                            .status(AlertStatus.ACTIVE)
-                            .serverName(item.getServerName())
-                            .environment(item.getEnvironment())
-                            .softwareName(item.getSoftwareName())
-                            .currentVersion(item.getCurrentVersion())
-                            .recommendedVersion(item.getOsTargetSolutionVersion())
-                            .title(title)
-                            .description(description)
-                            .actionRequired(actionRequired)
-                            .build();
-
-                    alertRepository.save(alert);
-                    created++;
-                    log.debug("Alerte creee: {} - {} - {}", item.getServerName(), item.getSoftwareName(), alertType);
-                } else {
-                    skipped++;
-                }
+            Alert alert = toAlert(item);
+            if (alert != null) {
+                expected.merge(alertKey(alert), alert,
+                        (kept, other) -> other.getSeverity().compareTo(kept.getSeverity()) < 0 ? other : kept);
             }
         }
 
-        log.info("Generation des alertes terminee: {} creees, {} ignorees (deja existantes)", created, skipped);
+        int created = 0;
+        int updated = 0;
+        int resolved = 0;
+
+        Set<String> alreadyOpen = new HashSet<>();
+        List<Alert> open = new ArrayList<>(alertRepository.findByStatus(AlertStatus.ACTIVE));
+        open.addAll(alertRepository.findByStatus(AlertStatus.ACKNOWLEDGED));
+
+        for (Alert alert : open) {
+            if (obsolescenceData.isEmpty()) break;
+
+            String key = alertKey(alert);
+            Alert current = expected.get(key);
+            if (current != null && alreadyOpen.add(key)) {
+                if (refresh(alert, current)) {
+                    alertRepository.save(alert);
+                    updated++;
+                }
+            } else {
+                alert.setStatus(AlertStatus.RESOLVED);
+                alert.setResolvedAt(LocalDateTime.now());
+                alert.setResolvedBy("analyse automatique");
+                alertRepository.save(alert);
+                resolved++;
+            }
+        }
+
+        for (Map.Entry<String, Alert> entry : expected.entrySet()) {
+            if (!alreadyOpen.contains(entry.getKey())) {
+                alertRepository.save(entry.getValue());
+                created++;
+            }
+        }
+
+        int skipped = alreadyOpen.size() - updated;
+        log.info("Analyse terminee: {} creees, {} actualisees, {} resolues, {} inchangees",
+                created, updated, resolved, skipped);
 
         return Map.of(
                 "created", created,
+                "updated", updated,
+                "resolved", resolved,
                 "skipped", skipped,
-                "message", String.format("%d alertes creees, %d ignorees", created, skipped)
+                "message", String.format("%d alertes creees, %d actualisees, %d resolues",
+                        created, updated, resolved)
         );
     }
 
-    /**
-     * Verifie si la fin de support est proche (moins de 6 mois).
-     */
-    private boolean isEndOfSupportSoon(String supportEndDate) {
-        if (supportEndDate == null || supportEndDate.isBlank()) {
+    private String alertKey(Alert alert) {
+        return alert.getServerName() + "|" + alert.getSoftwareName() + "|" + alert.getAlertType();
+    }
+
+    /** Reporte les valeurs a jour sur une alerte ouverte. Renvoie vrai si elle a change. */
+    private boolean refresh(Alert alert, Alert current) {
+        if (alert.getSeverity() == current.getSeverity()
+                && Objects.equals(alert.getEnvironment(), current.getEnvironment())
+                && Objects.equals(alert.getCurrentVersion(), current.getCurrentVersion())
+                && Objects.equals(alert.getRecommendedVersion(), current.getRecommendedVersion())
+                && Objects.equals(alert.getDescription(), current.getDescription())) {
             return false;
         }
+        alert.setSeverity(current.getSeverity());
+        alert.setEnvironment(current.getEnvironment());
+        alert.setCurrentVersion(current.getCurrentVersion());
+        alert.setRecommendedVersion(current.getRecommendedVersion());
+        alert.setTitle(current.getTitle());
+        alert.setDescription(current.getDescription());
+        alert.setActionRequired(current.getActionRequired());
+        return true;
+    }
 
+    /** L'alerte attendue pour une ligne d'obsolescence, ou null si la ligne n'en demande pas. */
+    private Alert toAlert(ServerSoftwareObsolescence item) {
+        ObsolescenceStatus obsStatus = item.getStatus();
+
+        // Determiner le type d'alerte et la severite en fonction du statut d'obsolescence
+        AlertType alertType = null;
+        AlertSeverity severity = null;
+        String title = null;
+        String description = null;
+        String actionRequired = null;
+
+        switch (obsStatus) {
+            case INTERDITE_CYBER:
+                alertType = AlertType.VERSION_INTERDITE;
+                severity = AlertSeverity.CRITICAL;
+                title = "Version INTERDITE CYBER: " + item.getSoftwareName();
+                description = String.format(
+                        "Le logiciel %s version %s sur le serveur %s est INTERDIT pour des raisons de cybersecurite.",
+                        item.getSoftwareName(), item.getCurrentVersion(), item.getServerName());
+                actionRequired = String.format("Mettre a jour vers la version %s immediatement",
+                        item.getOsTargetSolutionVersion() != null ? item.getOsTargetSolutionVersion() : "recommandee");
+                break;
+
+            case INTERDITE:
+                alertType = AlertType.VERSION_INTERDITE;
+                severity = AlertSeverity.HIGH;
+                title = "Version INTERDITE: " + item.getSoftwareName();
+                description = String.format(
+                        "Le logiciel %s version %s sur le serveur %s utilise une version interdite.",
+                        item.getSoftwareName(), item.getCurrentVersion(), item.getServerName());
+                actionRequired = String.format("Planifier la mise a jour vers %s",
+                        item.getOsTargetSolutionVersion() != null ? item.getOsTargetSolutionVersion() : "une version autorisee");
+                break;
+
+            case OBSOLETE:
+                alertType = AlertType.VERSION_OBSOLETE;
+                severity = AlertSeverity.HIGH;
+                title = "Version OBSOLETE: " + item.getSoftwareName();
+                description = String.format(
+                        "Le logiciel %s version %s sur le serveur %s est obsolete (fin de support: %s).",
+                        item.getSoftwareName(), item.getCurrentVersion(), item.getServerName(),
+                        item.getSupportEndDate() != null ? item.getSupportEndDate() : "N/A");
+                actionRequired = "Planifier la migration vers une version supportee";
+                break;
+
+            case RISQUEE:
+                alertType = AlertType.VERSION_RISQUEE;
+                severity = AlertSeverity.MEDIUM;
+                title = "Version RISQUEE: " + item.getSoftwareName();
+                description = String.format(
+                        "Le logiciel %s version %s sur le serveur %s presente des risques (fin de support: %s).",
+                        item.getSoftwareName(), item.getCurrentVersion(), item.getServerName(),
+                        item.getSupportEndDate() != null ? item.getSupportEndDate() : "N/A");
+                actionRequired = String.format("Envisager la mise a jour vers %s",
+                        item.getOsActualTargetVersion() != null ? item.getOsActualTargetVersion() : "une version plus recente");
+                break;
+
+            case TOLEREE:
+                // Verifier si la fin de support est proche ou depassee
+                LocalDate endOfSupport = parseSupportEnd(item.getSupportEndDate());
+                if (endOfSupport != null && endOfSupport.isBefore(LocalDate.now().plusMonths(6))) {
+                    boolean passed = endOfSupport.isBefore(LocalDate.now());
+                    alertType = passed ? AlertType.FIN_SUPPORT_DEPASSEE : AlertType.FIN_SUPPORT_PROCHE;
+                    severity = AlertSeverity.LOW;
+                    title = (passed ? "Fin de support depassee: " : "Fin de support proche: ")
+                            + item.getSoftwareName();
+                    description = String.format(
+                            "Le logiciel %s version %s sur le serveur %s %s: %s.",
+                            item.getSoftwareName(), item.getCurrentVersion(), item.getServerName(),
+                            passed ? "n'est plus supporte depuis" : "arrive en fin de support",
+                            item.getSupportEndDate());
+                    actionRequired = "Planifier la mise a jour";
+                }
+                break;
+
+            case TRAJECTOIRE_PRECONISEE:
+                // Version en trajectoire - alerte informative
+                alertType = AlertType.MISE_A_JOUR_REQUISE;
+                severity = AlertSeverity.INFO;
+                title = "Mise a jour recommandee: " + item.getSoftwareName();
+                description = String.format(
+                        "Le logiciel %s version %s sur le serveur %s doit etre mis a jour vers la version preconisee.",
+                        item.getSoftwareName(), item.getCurrentVersion(), item.getServerName());
+                actionRequired = String.format("Mettre a jour vers %s selon le planning",
+                        item.getOsTargetSolutionVersion() != null ? item.getOsTargetSolutionVersion() : "la version preconisee");
+                break;
+
+            case PRECONISEE:
+                // Version preconisee - pas d'alerte necessaire
+                return null;
+
+            default:
+                return null;
+        }
+
+        if (alertType == null) return null;
+
+        return Alert.builder()
+                .alertType(alertType)
+                .severity(severity)
+                .status(AlertStatus.ACTIVE)
+                .serverName(item.getServerName())
+                .environment(item.getEnvironment())
+                .softwareName(item.getSoftwareName())
+                .currentVersion(item.getCurrentVersion())
+                .recommendedVersion(item.getOsTargetSolutionVersion())
+                .title(title)
+                .description(description)
+                .actionRequired(actionRequired)
+                .build();
+    }
+
+    /**
+     * Date de fin de support : "dd/MM/yyyy" (exports Prevobs, collectes Windows)
+     * ou "T2-2026" (TCD), ramenee alors au debut du dernier mois du trimestre.
+     */
+    private LocalDate parseSupportEnd(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
         try {
-            // Format attendu: T1-2026, T2-2026, etc.
-            String[] parts = supportEndDate.split("-");
-            if (parts.length != 2) return false;
-
-            int quarter = Integer.parseInt(parts[0].replace("T", ""));
-            int year = Integer.parseInt(parts[1]);
-
-            // Calculer le mois de fin de support
-            int endMonth = quarter * 3;
-            LocalDateTime endOfSupport = LocalDateTime.of(year, endMonth, 1, 0, 0);
-
-            // Verifier si c'est dans les 6 prochains mois
-            LocalDateTime sixMonthsFromNow = LocalDateTime.now().plusMonths(6);
-            return endOfSupport.isBefore(sixMonthsFromNow);
+            if (value.startsWith("T")) {
+                String[] parts = value.substring(1).split("-");
+                return LocalDate.of(Integer.parseInt(parts[1]), Integer.parseInt(parts[0]) * 3, 1);
+            }
+            return LocalDate.parse(value.trim(), DateTimeFormatter.ofPattern("dd/MM/yyyy"));
         } catch (Exception e) {
-            log.debug("Impossible de parser la date de fin de support: {}", supportEndDate);
-            return false;
+            log.debug("Date de fin de support illisible: {}", value);
+            return null;
         }
     }
 

@@ -6,7 +6,9 @@ import com.opencsv.CSVReader;
 import com.opencsv.CSVReaderBuilder;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.poi.ss.usermodel.Cell;
+import org.apache.poi.ss.usermodel.CellType;
 import org.apache.poi.ss.usermodel.DataFormatter;
+import org.apache.poi.ss.usermodel.DateUtil;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.ss.usermodel.Workbook;
@@ -18,6 +20,7 @@ import java.io.InputStreamReader;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.text.Normalizer;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -31,6 +34,8 @@ import java.util.List;
  */
 @Slf4j
 public final class SpreadsheetReader {
+
+    private static final DateTimeFormatter DATE_FR = DateTimeFormatter.ofPattern("dd/MM/yyyy");
 
     private SpreadsheetReader() {
     }
@@ -77,7 +82,7 @@ public final class SpreadsheetReader {
                     String[] values = new String[last];
                     for (int i = 0; i < last; i++) {
                         Cell cell = row.getCell(i);
-                        values[i] = cell != null ? formatter.formatCellValue(cell).trim() : "";
+                        values[i] = cell != null ? cellText(cell, formatter) : "";
                     }
                     rows.add(values);
                 }
@@ -88,6 +93,17 @@ public final class SpreadsheetReader {
         }
 
         return tabs;
+    }
+
+    /**
+     * Les dates Excel sont rendues en dd/MM/yyyy : le format par defaut des exports Power BI
+     * donne "1/9/24", ambigu et non reconnu par les imports.
+     */
+    private static String cellText(Cell cell, DataFormatter formatter) {
+        if (cell.getCellType() == CellType.NUMERIC && DateUtil.isCellDateFormatted(cell)) {
+            return cell.getLocalDateTimeCellValue().format(DATE_FR);
+        }
+        return formatter.formatCellValue(cell).trim();
     }
 
     private static List<String[]> readCsv(MultipartFile file) throws Exception {

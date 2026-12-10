@@ -89,7 +89,7 @@ function Alerts() {
       const response = await alertsAPI.generateAlerts();
       setSnackbar({
         open: true,
-        message: `${response.data.created} alertes creees, ${response.data.skipped} ignorees`,
+        message: response.data.message,
         severity: 'success'
       });
       setGenerateDialog(false);
@@ -411,7 +411,7 @@ function Alerts() {
             des alertes pour les versions interdites, obsoletes, risquees, etc.
           </Typography>
           <MuiAlert severity="info" sx={{ mt: 2 }}>
-            Les alertes existantes ne seront pas dupliquees.
+            Les alertes ouvertes sont actualisees ; celles sans ligne correspondante sont resolues.
           </MuiAlert>
         </DialogContent>
         <DialogActions>

@@ -34,6 +34,7 @@ public class ServerSoftwareObsolescenceService {
     private static final String COL_VERSION = "CSR VERSION PACKAGE";
     private static final String COL_SUPPORT_END = "DATE FIN SUPPORT";
     private static final String COL_SUPPORT_END_ALT = "DATE DE FIN DE SUPPORT";
+    private static final String COL_SUPPORT_END_PREVOBS = "DATE FIN DE SUPPORT";
     private static final String COL_OS_TARGET = "OS CIBLE CSR VERSION PACKAGE";
     private static final String COL_OS_ACTUAL_SOLUTION = "OS ACTUEL SOLUTION CIBLE CSR VERSION PACKAGE";
     private static final String COL_OS_TARGET_SOLUTION = "OS CIBLE SOLUTION CIBLE CSR VERSION PACKAGE";
@@ -235,12 +236,14 @@ public class ServerSoftwareObsolescenceService {
     }
 
     /**
-     * Importe les donnees depuis un fichier CSV PMT DISCOVR.
+     * Importe un fichier PMT DISCOVR et remplace les lignes Prevobs precedentes.
+     *
+     * <p>L'ancien contenu n'est supprime que si le fichier a produit au moins une ligne.
+     * Une erreur d'enregistrement n'est pas interceptee : elle annule toute la transaction,
+     * suppression comprise.</p>
      */
     @Transactional
     public Map<String, Object> importFromCsv(MultipartFile file) {
-        int imported = 0;
-        int errors = 0;
         List<String> errorMessages = new ArrayList<>();
         List<ServerSoftwareObsolescence> entries = new ArrayList<>();
 
@@ -262,34 +265,29 @@ public class ServerSoftwareObsolescenceService {
                 errorMessages.add("Aucune donnee d'obsolescence reconnue. Attendu : un onglet a plat "
                         + "(colonnes SERVEUR et INVENTIV NOM COMPOSANT) ou un TCD hierarchique "
                         + "(en-tete ENVIRONNEMENT / INSTANCE / SERVEUR).");
-                return buildResult(imported, errors, errorMessages);
+                return buildResult(0, 0, 1, errorMessages);
             }
 
             log.info("Onglet retenu: '{}' -> {} entrees", usedTab, entries.size());
-
-            for (ServerSoftwareObsolescence entry : entries) {
-                try {
-                    entry.setSource("PREVOBS");
-                    repository.save(entry);
-                    imported++;
-                } catch (Exception e) {
-                    errors++;
-                    errorMessages.add("Erreur sauvegarde: " + e.getMessage());
-                }
-            }
         } catch (Exception e) {
-            log.error("Erreur lors de l'import", e);
-            errors++;
+            log.error("Erreur lors de la lecture du fichier", e);
             errorMessages.add("Erreur globale: " + e.getMessage());
+            return buildResult(0, 0, 1, errorMessages);
         }
 
-        log.info("Import termine: {} importes, {} erreurs", imported, errors);
-        return buildResult(imported, errors, errorMessages);
+        int replaced = repository.deleteBySource("PREVOBS");
+        entries.forEach(entry -> entry.setSource("PREVOBS"));
+        repository.saveAll(entries);
+
+        log.info("Import termine: {} importes, {} anciennes lignes remplacees", entries.size(), replaced);
+        return buildResult(entries.size(), replaced, 0, errorMessages);
     }
 
-    private Map<String, Object> buildResult(int imported, int errors, List<String> errorMessages) {
+    private Map<String, Object> buildResult(int imported, int replaced, int errors,
+                                            List<String> errorMessages) {
         Map<String, Object> result = new HashMap<>();
         result.put("imported", imported);
+        result.put("replaced", replaced);
         result.put("errors", errors);
         result.put("errorMessages", errorMessages);
         return result;
@@ -337,7 +335,8 @@ public class ServerSoftwareObsolescenceService {
         Integer instanceIndex = headers.get(COL_INSTANCE);
         Integer statusIndex = headers.get(COL_STATUS);
         Integer versionIndex = headers.get(COL_VERSION);
-        Integer supportEndIndex = firstPresent(headers, COL_SUPPORT_END, COL_SUPPORT_END_ALT);
+        Integer supportEndIndex = firstPresent(headers, COL_SUPPORT_END, COL_SUPPORT_END_ALT,
+                COL_SUPPORT_END_PREVOBS);
         Integer osTargetIndex = headers.get(COL_OS_TARGET);
         Integer osActualSolutionIndex = headers.get(COL_OS_ACTUAL_SOLUTION);
         Integer osTargetSolutionIndex = headers.get(COL_OS_TARGET_SOLUTION);
